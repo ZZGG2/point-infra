@@ -1,4 +1,4 @@
-<!-- ===================== COMMON RULES START (v1.5.0) =====================
+<!-- ===================== COMMON RULES START (v1.8.0) =====================
   원본: point-infra/team/ai/AGENTS.common.md
   이 블록은 scripts/sync-ai-rules.sh 로 각 레포 AGENTS.md 에 복사된다.
   ⚠️ 각 레포에서 이 블록을 직접 수정하지 말 것. 원본을 PR로 수정 → 동기화.
@@ -13,7 +13,7 @@
 ## 1. 프로젝트 컨텍스트 (요약)
 
 - **서비스:** 금융 포인트 플랫폼 — 마이데이터 자산조회(평시 트래픽) + 출석/퀴즈 포인트 이벤트(주 1~2회 폭주)
-- **구조:** 모듈러 모놀리스(user/asset/point/cs) + 이벤트 전용 MSA(event-service)
+- **구조:** 서비스 4개 — **user-service**(회원·인증·JWT 발급) · **point-command**(포인트 사용·보상 적립, 원장 쓰기) · **point-query**(잔액·내역 조회) · **event-service**(출석·퀴즈) + `db-migration` Job (ADR-0024)
 - **인프라:** AWS Main(EKS, RDS PostgreSQL, ElastiCache) / GCP Pilot Light DR(Cloud SQL 상시 복제, GKE 장애 시 생성)
 - **자동화:** Terraform(인프라) + ArgoCD(배포, GitOps) + GitHub Actions(CI)
 - **목표 수치:** RTO ≤ 30분, RPO ≤ 5초 (near-zero, **"RPO 0"이라고 쓰지 않는다**)
@@ -21,7 +21,7 @@
   | 레포 | 역할 |
   |---|---|
   | `point-infra` | Terraform, K8s 매니페스트, CDC, DR, **설계 문서·ADR의 원본** |
-  | `point-backend` | Spring Boot (core-service, event-service), OpenAPI 명세 |
+  | `point-backend` | Spring Boot (user-service, point-command, point-query, event-service, db-migration, libs/common), OpenAPI 명세 |
   | `point-frontend` | React + TypeScript SPA |
 - **팀원 GitHub 계정:** `msugr`, `ZZGG2`, `didhddl49`, `sia9876`, `bbben2`. assign·멘션에는 이 계정만 쓴다. 사용자가 이름으로 말해서 어느 계정인지 모르면 추측하지 말고 계정을 묻는다.
 
@@ -31,17 +31,18 @@
 
 | 영역 | 확정 사항 | 근거 |
 |---|---|---|
-| 아키텍처 | event 도메인만 MSA, 나머지는 core-service | ADR-0001 |
-| 확장 | EKS + Karpenter + KEDA (Lambda, ECS, ASG 도입 금지) | ADR-0002 |
+| 아키텍처 | user-service · point-command · point-query · event-service. 서비스 경계·DB 권한(서비스별 계정)·경로 기반 라우팅은 ADR-0024 를 따른다. 서비스끼리 코드·동기 호출로 묶지 않는다 | ADR-0024 |
+| 확장 | EKS + Karpenter + KEDA (Lambda, ECS, ASG 도입 금지). 노드 풀: system(관리형 노드그룹, 컨트롤러 전용) + Karpenter NodePool general·event·monitoring | ADR-0002, 0022 |
 | 트래픽 진입 | Gateway API (AWS: ALB / GCP: GKE Gateway), 프론트는 web 파드 | ADR-0014, 0015 |
-| DR | GCP Pilot Light, DR 시 core-service만 복구 | ADR-0003, 0004 |
+| DR | GCP Pilot Light, DR 시 user-service · point-command · point-query 만 복구 (event-service 제외) | ADR-0003, 0004, 0024 |
 | 복제 | PostgreSQL 네이티브 논리 복제 (비동기, PUBLICATION → SUBSCRIPTION) | ADR-0020 |
 | DB | PostgreSQL 16 (RDS / Cloud SQL) | ADR-0006, 0013 |
 | 이벤트 판정 | Redis Lua 원자 처리 (DB 락 사용 금지) | ADR-0007 |
 | 원장 반영 | Redis Stream 비동기 (consumer group) + 멱등키 | ADR-0019 |
 | 역할 분리 | Terraform = 클라우드 + ArgoCD 설치까지 / 나머지 K8s = ArgoCD | ADR-0009 |
 | DR 독립성 | DR 경로에서 AWS 리소스 참조 금지 | ADR-0010 |
-| 네트워크 | AWS `10.10.0.0/16`, GCP `10.20.0.0/16` 등 CIDR 표 변경 금지 | network-design.md |
+| 네트워크 | AWS prod `10.10.0.0/16` · dev `10.11.0.0/16`, GCP `10.20.0.0/16` 등 CIDR 표 변경 금지 | network-design.md, ADR-0023 |
+| AWS 환경 | dev / prod 두 환경, Terraform 은 환경 × 계층(network·data·cluster)별 state | ADR-0023 |
 | 언어/버전 | Java 21, Spring Boot 4.x, Node 20 LTS, TypeScript strict | 각 레포 README, ADR-0021 |
 
 ## 3. 작업 범위 규칙 (충돌 방지의 핵심)
@@ -201,4 +202,4 @@ gh api --method POST repos/JWDJM/<레포>/issues/PARENT/sub_issues -F sub_issue_
 - 이슈를 만들기 전에는 반드시 Step 1의 검색을 먼저 한다 (중복 생성 금지).
 - 보드 설정, 라벨 정의, 워크플로 변경은 사람이 한다.
 
-<!-- ====================== COMMON RULES END (v1.5.0) ====================== -->
+<!-- ====================== COMMON RULES END (v1.8.0) ====================== -->

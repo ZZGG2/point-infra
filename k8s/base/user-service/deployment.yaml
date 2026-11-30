@@ -1,0 +1,60 @@
+# 회원·인증 서비스 (ADR-0024) — 가입·로그인·토큰·JWKS·내 정보. Redis 없음
+# DB: user_service 계정 (users 스키마 DML). db-migration Job(wave 0) 성공 후 배포
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: user-service
+  labels: { app: user-service }
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"   # db-migration Job(wave 0) 성공 후 배포 (ADR-0024)
+spec:
+  replicas: 2
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app: user-service }
+  template:
+    metadata:
+      labels: { app: user-service }
+    spec:
+      serviceAccountName: user-service
+      securityContext: { runAsNonRoot: true, runAsUser: 10001 }
+      containers:
+        - name: user-service
+          image: user-service:latest   # overlay 에서 레지스트리/태그 치환
+          ports: [{ containerPort: 8080 }]
+          envFrom:
+            - configMapRef: { name: user-service-config }
+            - secretRef: { name: user-service-db }      # DB_URL·DB_USERNAME(user_service)·DB_PASSWORD·JWT_PRIVATE_KEY (External Secrets)
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 1Gi }
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8080 }
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            initialDelaySeconds: 60
+          lifecycle:
+            preStop: { exec: { command: ["sleep", "10"] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: user-service
+spec:
+  selector: { app: user-service }
+  ports: [{ port: 80, targetPort: 8080 }]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: user-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: user-service
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: user-service }

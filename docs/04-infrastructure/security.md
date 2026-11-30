@@ -23,16 +23,24 @@
 | `gha-ecr-push` | GitHub OIDC | ECR push |
 | `karpenter-controller` | Pod Identity | EC2 생성/삭제, SQS 인터럽트 큐 |
 | `external-secrets` | Pod Identity | 특정 경로 Secrets Manager 읽기 |
-| `core-service-app` | Pod Identity | S3 특정 prefix |
+| `<서비스>-app` (예: `user-service-app`) | Pod Identity | S3 특정 prefix — 쓰는 서비스가 정해지면 그 서비스 SA 에만 (ADR-0024) |
 
 ## 3. DB 계정 분리
 
 | 계정 | 위치 | 권한 |
 |---|---|---|
-| `app_rw` | RDS | 앱 스키마 DML **+ Flyway DDL** (현재 Flyway 가 `app_rw` 로 실행돼 스키마·테이블 소유자가 된다 → `CREATE ON DATABASE`, PostgreSQL 15+ 는 `CREATE ON SCHEMA public` 도 필요). 원장 UPDATE/DELETE 를 DB 권한으로 막으려면 마이그레이션 계정과 분리해야 한다 |
+| `point_migrator` | RDS·Cloud SQL | `db-migration` Job 전용. `CREATE ON DATABASE`(스키마 생성) + `CREATE ON SCHEMA public`(Flyway 이력). 스키마·테이블 소유자 (ADR-0024) |
+| `user_service` | RDS·Cloud SQL | `users` 스키마 DML |
+| `point_command` | RDS·Cloud SQL | `point` 스키마 SELECT·INSERT·UPDATE. **`point_ledger` 는 SELECT·INSERT 만** → 원장 UPDATE/DELETE 를 DB 권한으로 막는다 (append-only) |
+| `point_query` | RDS·Cloud SQL | `point` 스키마 SELECT 만 |
+| `app_rw` | RDS | **사용 중단** (옛 core-service 계정). 기존 스키마·테이블 소유권을 `point_migrator` 로 넘긴 뒤 제거 — 절차는 `scripts/db/app-roles.sql` 4번 주석 (#60) |
 | `dr_replicator` | RDS | `rds_replication`, 복제 대상 테이블 SELECT. Cloud SQL 구독이 이 계정으로 접속 (ADR-0020) |
 | 구독 소유 계정 | Cloud SQL | `dr_subscription` 을 만든 관리 계정. 평시 쓰기는 구독 apply 뿐. 필요한 권한(`cloudsqlsuperuser` / `pg_create_subscription`)은 공식 문서 확인 필요 |
-| `app_rw` | Cloud SQL | **평시 NOLOGIN → Failover 시 LOGIN 전환** |
+| `point_migrator`·`user_service`·`point_command`·`point_query` | Cloud SQL | **평시 NOLOGIN → Failover 시 LOGIN 전환** (`promote-cloudsql.sh`) |
+
+- 계정·DB 수준 권한: `scripts/db/app-roles.sql` 을 RDS(`login=LOGIN`)·Cloud SQL(`login=NOLOGIN`)에서 각각 실행 — 논리 복제는 계정·GRANT 를 복제하지 않는다 (ADR-0020).
+- 스키마·테이블 권한: 스키마가 생긴 뒤에만 걸 수 있으므로 `db-migration` 의 Flyway `afterMigrate.sql` 이 마이그레이션마다 다시 건다 (point-backend#26). DR 에서는 승격 직후 Job 이 Cloud SQL 에 건다.
+- 평시 Cloud SQL 에 스크립트·마이그레이션을 적용할 실행 경로는 미정 (#64).
 
 ## 4. 보안 점검 체크리스트
 - [ ] 퍼블릭 S3 버킷 0개
